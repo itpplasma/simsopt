@@ -416,13 +416,18 @@ def constrained_serial_solve(prob: ConstrainedProblem,
         logger.info("Using finite-difference derivatives")
         fd_obj = FiniteDifference(prob.objective, abs_step=abs_step,
                                   rel_step=rel_step, diff_method=diff_method)
+
+        def obj_jac(x):
+            # SciPy expects a one-dimensional gradient for a scalar objective.
+            return np.asarray(fd_obj.jac(x)).reshape(-1)
+
         if prob.has_nlc:
             fd_nlc = FiniteDifference(prob.nonlinear_constraints, abs_step=abs_step,
                                       rel_step=rel_step, diff_method=diff_method)
             nlc = NonlinearConstraint(_nlc, lb=-np.inf, ub=0.0, jac=fd_nlc.jac)
             constraints.append(nlc)
         # optimize
-        result = minimize(_obj, x0, jac=fd_obj,
+        result = minimize(_obj, x0, jac=obj_jac,
                           bounds=bounds, constraints=constraints,
                           method=opt_method, options=options)
     else:
