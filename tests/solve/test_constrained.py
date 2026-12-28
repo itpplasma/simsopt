@@ -1,12 +1,15 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
+from scipy.optimize import minimize
 from monty.tempfile import ScratchDir
 try:
     from mpi4py import MPI
 except ImportError:
     MPI = None
 
+from simsopt._core.finite_difference import FiniteDifference
 from simsopt._core.optimizable import Optimizable
 from simsopt.objectives.functions import Rosenbrock
 from simsopt.objectives.constrained import ConstrainedProblem
@@ -142,6 +145,45 @@ class ConstrainedSolveTests_mpi(unittest.TestCase):
                     solver(prob, grad=grad, options=options)
                     np.testing.assert_allclose(prob.x, np.zeros(2), atol=1e-3)
                     np.testing.assert_allclose(prob.objective(), 0.0, atol=1e-3)
+
+
+class ConstrainedSolveSerialTests(unittest.TestCase):
+
+    def test_objective_jacobian_and_derivative_free_path(self):
+        original_jac = FiniteDifference.jac
+        for grad in (True, False):
+            with self.subTest(grad=grad), ScratchDir("."):
+                tester = TestFunc1(2, 2)
+                tester.lower_bounds = np.zeros(2)
+                prob = ConstrainedProblem(
+                    tester.f2,
+                    tuple_lc=(np.atleast_2d(-np.ones(2)), -np.inf, np.array([-0.5])))
+                prob.x = np.ones(2)
+                with patch.object(FiniteDifference, "jac", autospec=True,
+                                  side_effect=original_jac) as fd_jac, \
+                        patch("simsopt.solve.serial.minimize", wraps=minimize) as minimize_mock:
+                    constrained_serial_solve(
+                        prob, grad=grad, abs_step=1e-3, rel_step=1e-2,
+                        diff_method="centered",
+                        options={"ftol": 1e-12, "maxiter": 100})
+
+                np.testing.assert_allclose(prob.x, 0.25*np.ones(2), atol=1e-8)
+                np.testing.assert_allclose(prob.objective(), 0.125, atol=1e-12)
+                kwargs = minimize_mock.call_args.kwargs
+                if not grad:
+                    self.assertEqual(fd_jac.call_count, 0)
+                    self.assertNotIn("jac", kwargs)
+                    continue
+
+                self.assertGreater(fd_jac.call_count, 0)
+                for call in fd_jac.call_args_list:
+                    fd = call.args[0]
+                    self.assertIs(fd.fn.__self__, prob)
+                    self.assertEqual(fd.abs_step, 1e-3)
+                    self.assertEqual(fd.rel_step, 1e-2)
+                    self.assertEqual(fd.diff_method, "centered")
+                self.assertTrue(callable(kwargs["jac"]))
+                self.assertEqual(np.asarray(kwargs["jac"](prob.x)).shape, (2,))
 
 
 if __name__ == "__main__":
